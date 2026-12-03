@@ -44,7 +44,12 @@ public class Transaction {
 
 	public Transaction() {}
 	
-	public Transaction(UUID id, String name, Float value, Boolean transactionStatus, Instant dateFormat,
+	public Transaction(
+			UUID id, 
+			String name, 
+			Float value, 
+			Boolean transactionStatus, 
+			Instant dateFormat,
 			CategoryEnum category) {
 		super();
 		this.id = id;

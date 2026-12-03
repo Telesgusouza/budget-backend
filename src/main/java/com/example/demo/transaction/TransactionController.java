@@ -33,9 +33,11 @@ public class TransactionController {
 	private TransactionService transactionsService;
 
 	@GetMapping
-	public ResponseEntity<Page<Transaction>> getAll(@PageableDefault(size = 7, sort = { "date" }) Pageable pageable) {
+	public ResponseEntity<Page<Transaction>> getAll(
+			@PageableDefault(size = 7, sort = { "date" }) Pageable pageable,
+			@AuthenticationPrincipal User user) {
 
-		Page<Transaction> transactions = this.transactionsService.getTransactionsPageable(pageable);
+		Page<Transaction> transactions = this.transactionsService.getTransactionsPageable(pageable, user);
 
 		return ResponseEntity.ok().body(transactions);
 	}
@@ -65,9 +67,11 @@ public class TransactionController {
 	}
 
 	@DeleteMapping("/{id}")
-	public ResponseEntity<Void> deleteTransaction(@PathVariable UUID id) {
+	public ResponseEntity<Void> deleteTransaction(
+			@PathVariable UUID id,
+			@AuthenticationPrincipal User user) {
 
-		this.transactionsService.deleteTransaction(id);
+		this.transactionsService.deleteTransaction(id, user.getId());
 		return ResponseEntity.noContent().build();
 	}
 

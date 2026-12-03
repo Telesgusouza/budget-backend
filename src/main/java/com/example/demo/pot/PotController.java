@@ -68,9 +68,9 @@ public class PotController {
 	}
 
 	@DeleteMapping("/{id}")
-	public ResponseEntity<Void> deletePot(@PathVariable UUID id) {
+	public ResponseEntity<Void> deletePot(@PathVariable UUID id, @AuthenticationPrincipal User user) {
 
-		this.potService.deletePot(id);
+		this.potService.deletePot(id, user.getId());
 		return ResponseEntity.status(204).build();
 	}
 }

@@ -18,7 +18,7 @@ public class ResourceExceptionHandler {
 		Integer status = 404;
 		StandardError err = new StandardError(Instant.now(), status, error, e.getMessage(), request.getRequestURI());
 
-		return ResponseEntity.status(status).body(err); 
+		return ResponseEntity.status(status).body(err);
 	}
 
 	@ExceptionHandler(TokenException.class)
@@ -30,10 +30,9 @@ public class ResourceExceptionHandler {
 
 		return ResponseEntity.status(status).body(err);
 	}
-	
+
 	@ExceptionHandler(AuthenticationRequiredOrFailed.class)
-	public ResponseEntity<StandardError> AuthenticationRequiredOrFailed(
-			TokenException e, 
+	public ResponseEntity<StandardError> AuthenticationRequiredOrFailed(AuthenticationRequiredOrFailed e,
 			HttpServletRequest request) {
 
 		String error = "authentication required or failed";
@@ -41,7 +40,16 @@ public class ResourceExceptionHandler {
 		StandardError err = new StandardError(Instant.now(), status, error, e.getMessage(), request.getRequestURI());
 
 		return ResponseEntity.status(status).body(err);
-	}	
-	
-	
+	}
+
+	@ExceptionHandler(DatabaseException.class)
+	public ResponseEntity<StandardError> DatabaseException(DatabaseException e, HttpServletRequest request) {
+
+		String error = "Database exception";
+		Integer status = 400;
+		StandardError err = new StandardError(Instant.now(), status, error, e.getMessage(), request.getRequestURI());
+
+		return ResponseEntity.status(status).body(err);
+	}
+
 }

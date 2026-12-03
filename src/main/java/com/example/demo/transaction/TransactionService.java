@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -21,11 +22,17 @@ import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import com.example.demo.exceptions.AuthenticationRequiredOrFailed;
+import com.example.demo.exceptions.DatabaseException;
+import com.example.demo.exceptions.InvalidFieldException;
+import com.example.demo.exceptions.ResourceNotFoundException;
 import com.example.demo.user.User;
 import com.example.demo.user.UserRepository;
 
@@ -41,124 +48,161 @@ public class TransactionService {
 	@Autowired
 	private UserRepository userRepository;
 
-	// ATENÇÃO ler arquivo
+	public Transaction extract(
+	        MultipartFile file,
+	        otherPaymentReceiptDetailsDTO data,
+	        User user) throws IOException {
 
-	public Transaction extract(MultipartFile file, otherPaymentReceiptDetailsDTO data, User user) throws Exception {
+	    if (file == null || file.isEmpty()) {
+	        throw new InvalidFieldException("Empty or invalid file");
+	    }
 
-		String filename = file.getOriginalFilename();
+	    if (user == null) {
+	        throw new AuthenticationRequiredOrFailed("User not specified");
+	    }
 
-		if (filename.toLowerCase().endsWith(".pdf")) {
-			
-			KeyDetailsOfThePaymentReceiptDTO extractionOfProof = extractPDF(file, data, user);
-			
-			Transaction transaction = new Transaction(
-					null, 
-					extractionOfProof.name(), 
-					extractionOfProof.value(),
-					data.statusTransaction(), 
-					extractionOfProof.date(), 
-					data.category());
-			
-			Transaction response = saveTransaction(transaction, user);
-			
-			return response;
-		} else {
+	    String filename = file.getOriginalFilename();
 
-			KeyDetailsOfThePaymentReceiptDTO extractionOfProof =  extractImage(file);
+	    if (filename == null) {
+	        throw new InvalidFieldException("Invalid file name");
+	    }
 
-//			Transaction transaction = new Transaction(
-//					null, 
-//					extractionOfProof.name(), 
-//					extractionOfProof.value(),
-//					data.statusTransaction(), 
-//					extractionOfProof.date(), 
-//					data.category());
-//			
-//			Transaction response = saveTransaction(transaction, user);
-//			
-//			return response;
-			
-			return null;
-			
-		}
+	    KeyDetailsOfThePaymentReceiptDTO extraction;
+
+	    if (filename.toLowerCase().endsWith(".pdf")) {
+	        extraction = extractPDF(file);
+	    } else {
+	        extraction = extractImage(file);
+	    }
+
+	    Transaction transaction = new Transaction(
+	            null,
+	            extraction.name(),
+	            extraction.value(),
+	            data.statusTransaction(),
+	            extraction.date(),
+	            data.category()
+	    );
+
+	    return saveTransaction(transaction, user);
 	}
 
-	public KeyDetailsOfThePaymentReceiptDTO extractPDF(MultipartFile file, otherPaymentReceiptDetailsDTO data, User user)
-			throws IOException {
+	private KeyDetailsOfThePaymentReceiptDTO extractPDF(
+	        MultipartFile file) throws IOException {
 
-		PDDocument document = Loader.loadPDF(new RandomAccessReadBuffer(file.getInputStream()));
-		PDFTextStripper stripper = new PDFTextStripper();
-		String textExtracted = stripper.getText(document);
+	    try (PDDocument document =
+	                 Loader.loadPDF(
+	                         new RandomAccessReadBuffer(file.getInputStream()))) {
 
-		textExtracted = textExtracted.replaceAll("\\s+", " ").trim();
+	        PDFTextStripper stripper = new PDFTextStripper();
 
-		String isPicpay = extractWithRegex(textExtracted, "PICPAY ID da transação", 0);
-		if (isPicpay != "")
-			return extractPicpay(textExtracted);
+	        String textExtracted = stripper.getText(document)
+	                .replaceAll("\\s+", " ")
+	                .trim();
 
-		String isBradesco = extractWithRegex(textExtracted, "Transação concluída pelo BRADESCO", 0);
-		if (isBradesco != "")
-			return extractBradesco(textExtracted);
+	        String isPicpay =
+	                extractWithRegex(textExtracted,
+	                        "PICPAY ID da transação", 0);
 
-		return null;
+	        if (!isPicpay.isBlank()) {
+	            return extractPicpay(textExtracted);
+	        }
+
+	        String isBradesco =
+	                extractWithRegex(textExtracted,
+	                        "Transação concluída pelo BRADESCO", 0);
+
+	        if (!isBradesco.isBlank()) {
+	            return extractBradesco(textExtracted);
+	        }
+
+	        throw new ResourceNotFoundException(
+	                "Unrecognized receipt");
+	    }
 	}
+	
+	private KeyDetailsOfThePaymentReceiptDTO extractImage(
+	        MultipartFile file) {
 
-	public KeyDetailsOfThePaymentReceiptDTO extractImage(MultipartFile file) {
+	    try {
 
-		try {
+	        if (file == null || file.isEmpty()) {
+	            throw new InvalidFieldException(
+	                    "Invalid or empty file");
+	        }
 
-			Tesseract tesseract = new Tesseract();
+	        Tesseract tesseract = new Tesseract();
+	        tesseract.setDatapath(
+	                "/usr/share/tesseract-ocr/4.00/tessdata");
+	        tesseract.setLanguage("por");
 
-			tesseract.setDatapath("/usr/share/tesseract-ocr/4.00/tessdata");
-			tesseract.setLanguage("por");
+	        BufferedImage image =
+	                ImageIO.read(file.getInputStream());
 
-			BufferedImage image = ImageIO.read(file.getInputStream());
-			String text = tesseract.doOCR(image);
-			
-			text = text.replaceAll("\\s+", " ").trim();
-//			
-//			System.out.println();
-//			System.out.println();
-//			
-//			System.out.println("========================");
-//			System.out.println(text);
-//			
-//			System.out.println();
-//			System.out.println();
-			
-			String isNubank = extractWithRegex(text, "nubank.com.br/contatostouvidoria", 0);
-			String is99Pay = extractWithRegex(text, "Detalhes do remetente Instituição 99Pay", 0);
-			String isC6Bank = extractWithRegex(text, "C6bsN« Pix em Pix andamento realizado", 0);
-			String isSantander = extractWithRegex(text, "Santander Comprovante do pagamento ", 0);
-			String isUber = extractWithRegex(text, "Uber Conta | »digio ", 0);
-			
-			if (isNubank != "") {
-				return extractNubank(text);
-			} else if (is99Pay != "") {
-				return extract99Pay(text);
-			} else if (isC6Bank != "") {
-				return extractC6Bank(text);
-			} else if (isSantander != "") {
-				return extractSantander(text);
-			} else if (isUber != "") {
+	        if (image == null) {
+	            throw new InvalidFieldException(
+	                    "File is not a valid image");
+	        }
+
+	        String text = tesseract.doOCR(image);
+
+	        text = text
+	                .replaceAll("\\s+", " ")
+	                .trim();
+
+	        if (text.contains("nubank.com.br/contatostouvidoria")) {
+	            return extractNubank(text);
+	        }
+
+	        if (text.contains("Detalhes do remetente Instituição 99Pay")) {
+	            return extract99Pay(text);
+	        }
+
+	        if (text.contains("C6bsN« Pix em Pix andamento realizado")) {
+	            return extractC6Bank(text);
+	        }
+
+	        if (text.contains("Santander Comprovante do pagamento")) {
+	            return extractSantander(text);
+	        }
+
+	        if (text.contains("Uber Conta | »digio ")) {
+	        	
+	            return extractUber(text);
+	        }
+	        
+	        String isUber = extractWithRegex(text, "Uber Conta | »digio ", 0);
+
+	        if (isUber != "") {
 				return extractUber(text);
 			}
-			
+	        
+	        throw new ResourceNotFoundException(
+	                "Unrecognized receipt");
 
+	    } catch (IOException e) {
 
-			return null;
-		} catch (Exception e) {
-			// TODO: handle exception
-		}
+	        throw new ResourceNotFoundException(
+	                "Error reading uploaded image " + e
+	                );
+	        
+	    } catch (TesseractException e) {
 
-		return null;
+	        throw new ResourceNotFoundException(
+	                "Error while performing OCR " + 
+	                e);
 
+	    } catch (Exception e) {
+
+	        throw new ResourceNotFoundException(
+	                "Error processing receipt " +
+	                e);
+	    }
 	}
 	
 	private KeyDetailsOfThePaymentReceiptDTO extractNubank(String text) {
 		
 		String destinationName = extractWithRegex(text, "Destino\\s+Nome\\s+([A-Za-zÀ-ÿ\\s]+?)\\s+CPF", 1);
-
 		String extractValue = extractWithRegex(text, "Valor\\s+(R\\$\\s?\\d{1,3}(?:\\.\\d{3})*,\\d{2})", 1)
 				.replace("R$", "")
 				.replace(",", ".");
@@ -222,10 +266,6 @@ public class TransactionService {
 		return response;
 	}
 	
-	
-
-	
-	
 	private KeyDetailsOfThePaymentReceiptDTO extractUber(String text){
 	
 		String name = extractWithRegex(text, "QUEM\\s+RECEBEU\\s+Nome\\s+([A-Za-zÀ-ÿ\\s]+?)\\s+CPF", 1);
@@ -242,36 +282,15 @@ public class TransactionService {
 		String extractDate = extractWithRegex(text, "Transferido\\s+em\\s+(\\d{2}/\\d{2}/\\d{4})", 1);
 		
 		// date
-		
+		Instant date = formatDate(extractDate);
 		
 		Float value = Float.parseFloat(extractValue);
 		
-		System.out.println();
-		System.out.println();
+		KeyDetailsOfThePaymentReceiptDTO response = new KeyDetailsOfThePaymentReceiptDTO(name, value, date);
 		
-		System.out.println("===================");
-		System.out.println(extractDate);
+		return response;
 		
-		System.out.println();
-		System.out.println();
-		
-		return null;
 	}
-	
-	/*
-		 
-	 X Q Uber Conta | »digio Comprovante de transferência SOBRE A TRANSAÇÃO Transferido em 16/09/2026 às 11:34 
-	 Valor R$ 4,00 Chave Pix Chave Pix não utilizada Código da transação a E27098060202609161434wfnBTC6mgGKkK 
-	 QUEM PAGOU Nome GUSTAVO TELES DE SOUZA CPF ++ 0953.828-*+ Instituição Banco Digio 
-	 QUEM RECEBEU Nome ACOUGUE JANGADEIRO LTDA CNPJ 62.000.666/0001-05 Instituição Itaú Unibanco S.A. 
-	 Banco Digio S.A. 27098.060/0001-45 www.digio.com.br
-
-	 
-	 
-	*/
-	
-	
-	
 	
 	private KeyDetailsOfThePaymentReceiptDTO extractPicpay(
 			String text 
@@ -333,6 +352,9 @@ public class TransactionService {
 	}
 
 	private Instant formatDate(String dateTime) {
+		
+		dateTime = dateTime.toLowerCase();
+		
 		String date = dateTime.replace("/jan/", "/01/").replace("/fev/", "/02/").replace("/mar/", "/03/")
 				.replace("/abr/", "/04/").replace("/mai/", "/05/").replace("/jun/", "/06/").replace("/jul/", "/07/")
 				.replace("/ago/", "/08/").replace("/set/", "/09/").replace("/out/", "/10/").replace("/nov/", "/11/")
@@ -342,101 +364,233 @@ public class TransactionService {
 		LocalDate localDate = LocalDate.parse(date, formatter);
 		return localDate.atStartOfDay(ZoneId.systemDefault()).toInstant();
 	}
-		
-	private Transaction saveTransaction(Transaction transaction, User user) {
-		transaction.setUser(user);
-		
-		Transaction response = this.transactionRepository.save(transaction);
-		user.getTransactions().add(response);
-		this.userRepository.save(user);
-		
-		return response;
+	
+	private Transaction saveTransaction(
+	        Transaction transaction,
+	        User user) {
+
+	    try {
+
+	        transaction.setUser(user);
+
+	        Transaction response =
+	                transactionRepository.save(transaction);
+
+	        if (user.getTransactions() == null) {
+	            user.setTransactions(new ArrayList<>());
+	        }
+
+	        user.getTransactions().add(response);
+
+	        userRepository.save(user);
+
+	        return response;
+
+	    } catch (Exception e) {
+	        throw new DatabaseException(
+	                "Error saving transaction " +
+	                e);
+	    }
 	}
 
 	//
 
-	public Page<Transaction> getTransactionsPageable(Pageable pageable) {
+	@Transactional(readOnly = true)
+	public Page<Transaction> getTransactionsPageable(
+	        Pageable pageable, User user) {
 
-		return this.transactionRepository.findAll(pageable);
+	    if (pageable == null) {
+	        throw new InvalidFieldException(
+	                "Pageable cannot be null");
+	    }
+
+	    try {
+
+	    	return transactionRepository.findByUser(user, pageable);
+
+	    } catch (DataAccessException e) {
+
+	        throw new ResourceNotFoundException(
+	                "Error retrieving transactions " +
+	                e);
+	    }
 	}
 
-	public List<TransactionsResponseHomeDTO> getForHomeTransactions(User user) {
+	public List<TransactionsResponseHomeDTO> getForHomeTransactions(
+	        User user) {
 
-		List<TransactionsResponseHomeDTO> list = new ArrayList<>();
+	    if (user == null) {
+	        throw new AuthenticationRequiredOrFailed(
+	                "User not specified");
+	    }
 
-		int max = Math.min(user.getTransactions().size(), 6);
+	    List<Transaction> transactions =
+	            user.getTransactions();
 
-		for (int i = 0; i < max; i++) {
-			if (user.getTransactions().get(i) != null) {
-				Transaction currentTransaction = user.getTransactions().get(i);
+	    if (transactions == null ||
+	        transactions.isEmpty()) {
+	        return Collections.emptyList();
+	    }
 
-				list.add(new TransactionsResponseHomeDTO(currentTransaction.getId(), currentTransaction.getName(),
-						currentTransaction.getDate(), currentTransaction.getValue(),
-						currentTransaction.getTransactionStatus()));
-			}
-		}
+	    int max = Math.min(transactions.size(), 6);
 
-		return list;
+	    List<TransactionsResponseHomeDTO> response =
+	            new ArrayList<>(max);
+
+	    for (int i = 0; i < max; i++) {
+
+	        Transaction transaction =
+	                transactions.get(i);
+
+	        if (transaction == null) {
+	            continue;
+	        }
+
+	        response.add(
+	                new TransactionsResponseHomeDTO(
+	                        transaction.getId(),
+	                        transaction.getName(),
+	                        transaction.getDate(),
+	                        transaction.getValue(),
+	                        transaction.getTransactionStatus()
+	                )
+	        );
+	    }
+
+	    return response;
 	}
 
-	public Transaction addNewTransaction(TransactionDTO data, User user) {
+	@Transactional
+	public Transaction addNewTransaction(
+	        TransactionDTO data,
+	        User user) {
 
-		Instant currentTime = Instant.now();
+	    if (data == null) {
+	        throw new InvalidFieldException(
+	                "Transaction details not provided");
+	    }
 
-		Transaction newTransaction = new Transaction(null, data.name(), data.value(), data.statusValue(), currentTime,
-				data.category());
-		newTransaction.setUser(user);
+	    if (user == null) {
+	        throw new AuthenticationRequiredOrFailed(
+	                "User not specified");
+	    }
 
-		Transaction save = this.transactionRepository.save(newTransaction);
+	    if (data.name() == null || data.name().isBlank()) {
+	        throw new InvalidFieldException(
+	                "Transaction name is required");
+	    }
 
-		user.getTransactions().add(save);
+	    try {
 
-		this.userRepository.save(user);
+	        Transaction transaction = new Transaction(
+	                null,
+	                data.name(),
+	                data.value(),
+	                data.statusValue(),
+	                Instant.now(),
+	                data.category()
+	        );
 
-		return save;
+	        transaction.setUser(user);
+
+	        Transaction saved =
+	                transactionRepository.save(transaction);
+
+	        if (user.getTransactions() == null) {
+	            user.setTransactions(new ArrayList<>());
+	        }
+
+	        user.getTransactions().add(saved);
+
+	        userRepository.save(user);
+
+	        return saved;
+
+	    } catch (Exception e) {
+
+	        throw new DatabaseException(
+	                "Error creating transaction " +
+	                e);
+	    }
 	}
+	
+	@Transactional
+	public Transaction editTransaction(
+	        TransactionDTO data,
+	        UUID id) {
 
-	public void editTransaction(TransactionDTO data, UUID id) {
+	    if (data == null) {
+	        throw new InvalidFieldException(
+	                "Transaction details not provided");
+	    }
 
-		Transaction requestTransaction = this.transactionRepository.findById(id)
-				.orElseThrow(() -> new RuntimeException("Transaction not found"));
+	    if (id == null) {
+	        throw new InvalidFieldException(
+	                "Transaction ID not provided");
+	    }
 
-		boolean changed = false;
+	    Transaction transaction =
+	            transactionRepository.findById(id)
+	                    .orElseThrow(() ->
+	                            new ResourceNotFoundException("Transaction not found"));
 
-		if (!Objects.equals(data.name(), requestTransaction.getName())) {
-			requestTransaction.setName(data.name());
-			changed = true;
-		}
+	    boolean changed = false;
 
-		if (!Objects.equals(data.category(), requestTransaction.getCategory())) {
-			requestTransaction.setCategory(data.category());
-			changed = true;
-		}
+	    if (!Objects.equals(
+	            data.name(),
+	            transaction.getName())) {
 
-		if (!Objects.equals(data.value(), requestTransaction.getValue())) {
-			requestTransaction.setValue(data.value());
-			changed = true;
-		}
+	        transaction.setName(data.name());
+	        changed = true;
+	    }
 
-		if (!Objects.equals(data.statusValue(), requestTransaction.getTransactionStatus())) {
-			requestTransaction.setTransactionStatus(data.statusValue());
-			changed = true;
-		}
+	    if (!Objects.equals(
+	            data.category(),
+	            transaction.getCategory())) {
 
-		if (!changed) {
-			throw new RuntimeException("There are no changes to be made.");
-		}
+	        transaction.setCategory(data.category());
+	        changed = true;
+	    }
 
-		this.transactionRepository.save(requestTransaction);
+	    if (!Objects.equals(
+	            data.value(),
+	            transaction.getValue())) {
 
+	        transaction.setValue(data.value());
+	        changed = true;
+	    }
+
+	    if (!Objects.equals(
+	            data.statusValue(),
+	            transaction.getTransactionStatus())) {
+
+	        transaction.setTransactionStatus(
+	                data.statusValue());
+
+	        changed = true;
+	    }
+
+	    if (!changed) {
+	        throw new InvalidFieldException("There are no changes to be made.");
+	    }
+
+	    return transactionRepository.save(transaction);
 	}
+	
+	@Transactional
+	public void deleteTransaction(
+	        UUID id,
+	        UUID userId) {
 
-	public void deleteTransaction(UUID id) {
-
-		Transaction request = this.transactionRepository.findById(id)
-				.orElseThrow(() -> new RuntimeException("Transaction not found"));
-		this.transactionRepository.delete(request);
-
+	    Transaction transaction = transactionRepository
+	    		.findByIdAndUserId(id, userId);
+	    
+	    if (transaction == null) {
+	    	throw new ResourceNotFoundException(
+                    "Transaction not found");
+	    }
+		
+	    transactionRepository.delete(transaction);
 	}
 
 }
